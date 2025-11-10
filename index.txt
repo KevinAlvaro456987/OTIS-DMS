@@ -1,0 +1,285 @@
+<?php
+session_start();
+require 'includes/db.php';
+require 'includes/header.php';
+$user_id = $_SESSION['user_id'];
+$rol = $_SESSION['rol'] ?? 'trabajador';
+
+// Utilidad para mostrar permisos como texto amigable
+function formatearPermisos($doc) {
+    $permisos = [];
+    if ($doc['ver']) $permisos[] = "Ver";
+    if ($doc['descargar']) $permisos[] = "Descargar";
+    if ($doc['imprimir']) $permisos[] = "Imprimir";
+    return implode(", ", $permisos);
+}
+
+// 1. Obtener carpetas según rol y permisos
+if ($rol == 'trabajador') {
+    $sql = "SELECT DISTINCT c.id, c.nombre, c.fecha_creacion
+            FROM carpetas c
+            JOIN documentos d ON d.id_carpeta = c.id
+            JOIN permisos p ON p.id_documento = d.id
+            WHERE p.id_usuario = ? AND p.ver = 1";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([$user_id]);
+    $carpetas = $stmt->fetchAll();
+} else {
+    $sql = "SELECT id, nombre, fecha_creacion FROM carpetas";
+    $stmt = $pdo->query($sql);
+    $carpetas = $stmt->fetchAll();
+}
+
+// 2. Obtener documentos por carpeta, con permisos y responsable
+$docsPorCarpeta = [];
+if ($carpetas) {
+    $carpetaIds = array_column($carpetas, 'id');
+    $inQuery = implode(',', array_fill(0, count($carpetaIds), '?'));
+    if ($rol == 'trabajador') {
+        $sql = "SELECT d.*, p.ver, p.descargar, p.imprimir, u.nombre as registrado_por, d.fecha_subida
+                FROM documentos d
+                JOIN permisos p ON p.id_documento = d.id
+                JOIN usuarios u ON d.id_encargado = u.id
+                WHERE d.id_carpeta IN ($inQuery) AND p.id_usuario = ? AND p.ver = 1";
+        $params = $carpetaIds;
+        $params[] = $user_id;
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+    } else {
+        $sql = "SELECT d.*, 1 as ver, 1 as descargar, 1 as imprimir, u.nombre as registrado_por, d.fecha_subida
+                FROM documentos d
+                JOIN usuarios u ON d.id_encargado = u.id
+                WHERE d.id_carpeta IN ($inQuery)";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($carpetaIds);
+    }
+    while ($doc = $stmt->fetch()) {
+        $docsPorCarpeta[$doc['id_carpeta']][] = $doc;
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <title>Gestor Documental - Panel de Carpetas</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- Bootstrap v4 y estilos -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@4.3.1/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
+    <style>
+        body { background: #f4f6fb; }
+        .app-header { background: #0a3871; color: #fff; padding: 18px 0; }
+        .app-title { font-size: 2rem; font-weight: bold; letter-spacing: 1px; }
+        .folder-card { border: 1px solid #e3e8ef; border-radius: 10px; box-shadow: 0 1px 6px rgba(0,0,0,0.06); }
+        .folder-header { background: #e9ecef; border-radius: 10px 10px 0 0; }
+        .badge-permisos { background: #2d6a4f; }
+        .table-sm td, .table-sm th { padding: .4rem; }
+        .app-footer { margin-top: 30px; color: #666; font-size: .95rem; }
+        .accordion .card-header { padding: .4rem 1.25rem; cursor: pointer; }
+        .accordion .card { margin-bottom: .4rem; }
+        .btn-group-sm > .btn, .btn-sm { padding: .25rem .5rem; }
+        .pdf-toolbar button { margin-right: 8px; }
+        .pdf-toolbar { margin-bottom: 8px; }
+    </style>
+</head>
+<body>
+    <main class="container">
+        <h3 class="mb-4 text-primary"><i class="bi bi-folder2-open"></i> Panel de Carpetas</h3>
+        <div class="row">
+        <?php foreach ($carpetas as $carpeta): ?>
+            <div class="col-md-6 col-lg-4 mb-4">
+                <div class="card folder-card h-100">
+                    <div class="folder-header p-3">
+                        <h5 class="mb-0"><i class="bi bi-folder-fill text-warning"></i> <?= htmlspecialchars($carpeta['nombre']) ?></h5>
+                        <small class="text-muted">Creada: <?= $carpeta['fecha_creacion'] ?></small>
+                    </div>
+                    <div class="card-body p-0">
+                        <?php if (!empty($docsPorCarpeta[$carpeta['id']])): ?>
+                            <div id="accordion-<?= $carpeta['id'] ?>" class="accordion">
+                            <?php foreach ($docsPorCarpeta[$carpeta['id']] as $i => $doc): ?>
+                                <div class="card">
+                                    <div class="card-header" id="heading-<?= $carpeta['id'] ?>-<?= $i ?>" data-toggle="collapse" data-target="#collapse-<?= $carpeta['id'] ?>-<?= $i ?>" aria-expanded="false" aria-controls="collapse-<?= $carpeta['id'] ?>-<?= $i ?>">
+                                        <h6 class="mb-0">
+                                            <i class="bi bi-file-earmark-pdf text-danger"></i>
+                                            <?= htmlspecialchars($doc['nombre_original']) ?>
+                                        </h6>
+                                    </div>
+                                    <div id="collapse-<?= $carpeta['id'] ?>-<?= $i ?>" class="collapse" aria-labelledby="heading-<?= $carpeta['id'] ?>-<?= $i ?>" data-parent="#accordion-<?= $carpeta['id'] ?>">
+                                        <div class="card-body">
+                                            <table class="table table-sm mb-2">
+                                                <tr>
+                                                    <th>Registrado por</th>
+                                                    <td><?= htmlspecialchars($doc['registrado_por']) ?></td>
+                                                </tr>
+                                                <tr>
+                                                    <th>Fecha subida</th>
+                                                    <td><?= $doc['fecha_subida'] ?></td>
+                                                </tr>
+                                                <tr>
+                                                    <th>Permisos</th>
+                                                    <td><span class="badge badge-permisos"><?= formatearPermisos($doc) ?></span></td>
+                                                </tr>
+                                            </table>
+                                            <div class="btn-group btn-group-sm" role="group">
+                                                <?php if ($doc['ver']): ?>
+                                                    <button class="btn btn-primary" onclick="verPDF(<?= $doc['id'] ?>, <?= $doc['descargar'] ? 'true' : 'false' ?>, <?= $doc['imprimir'] ? 'true' : 'false' ?>)">
+                                                        <i class="bi bi-eye"></i> Vista previa
+                                                    </button>
+                                                <?php endif; ?>
+                                                <?php if ($doc['descargar']): ?>
+                                                    <a href="ver_pdf.php?id_doc=<?= $doc['id'] ?>&descargar=1" class="btn btn-success">
+                                                        <i class="bi bi-download"></i> Descargar
+                                                    </a>
+                                                <?php endif; ?>
+                                                <?php if ($doc['imprimir']): ?>
+                                                    <button class="btn btn-info" onclick="imprimirPDF(<?= $doc['id'] ?>)">
+                                                        <i class="bi bi-printer"></i> Imprimir
+                                                    </button>
+                                                <?php endif; ?>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            <?php endforeach; ?>
+                            </div>
+                        <?php else: ?>
+                            <div class="p-3 text-center text-muted">Sin documentos asignados</div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+            </div>
+        <?php endforeach; ?>
+        </div>
+    </main>
+
+    <!-- Modal Visor PDF personalizado -->
+    <div class="modal fade" id="visorPDFModal" tabindex="-1" role="dialog" aria-labelledby="visorPDFLabel" aria-hidden="true">
+      <div class="modal-dialog modal-xl" style="max-width:90vw;">
+        <div class="modal-content">
+          <div class="modal-header bg-primary text-white">
+            <h5 class="modal-title" id="visorPDFLabel">Vista previa PDF</h5>
+            <button type="button" class="close" data-dismiss="modal" aria-label="Cerrar">
+              <span aria-hidden="true">&times;</span>
+            </button>
+          </div>
+          <div class="modal-body bg-dark text-white">
+            <div class="pdf-toolbar mb-2" id="pdf-toolbar" style="display:none;">
+              <button id="pdf-prev" class="btn btn-light btn-sm">⟨</button>
+              <span id="pdf-page-info" style="margin: 0 10px;"></span>
+              <button id="pdf-next" class="btn btn-light btn-sm">⟩</button>
+              <button id="pdf-download" class="btn btn-success btn-sm" style="display:none;">Descargar</button>
+              <button id="pdf-print" class="btn btn-info btn-sm" style="display:none;">Imprimir</button>
+            </div>
+            <canvas id="pdf-canvas"></canvas>
+            <div id="pdf-loader" style="text-align:center;display:none;">Cargando PDF...</div>
+            <div id="pdf-error" class="alert alert-danger" style="display:none;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <footer class="app-footer text-center mt-4">
+        &copy; <?= date('Y') ?> Sistema Gestor Documental | Departamento de Sistemas
+    </footer>
+
+    <!-- JS y dependencias con Bootstrap 4 -->
+    <script src="https://code.jquery.com/jquery-3.3.1.slim.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@4.3.1/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <script>
+    let pdfDoc = null, pageNum = 1, pageRendering = false, pageNumPending = null;
+    let canvas = document.getElementById('pdf-canvas');
+    let ctx = canvas.getContext('2d');
+    let currentPdfUrl = '';
+    let allowDownload = false, allowPrint = false;
+
+    function verPDF(id_doc, puedeDescargar, puedeImprimir) {
+        allowDownload = puedeDescargar;
+        allowPrint = puedeImprimir;
+        let pdfUrl = "ver_pdf.php?id_doc=" + id_doc + "&raw=1";
+        currentPdfUrl = pdfUrl;
+        document.getElementById('pdf-download').style.display = allowDownload ? '' : 'none';
+        document.getElementById('pdf-print').style.display = allowPrint ? '' : 'none';
+
+        document.getElementById('pdf-loader').style.display = '';
+        document.getElementById('pdf-canvas').style.display = 'none';
+        document.getElementById('pdf-error').style.display = 'none';
+        document.getElementById('pdf-toolbar').style.display = 'none';
+
+        $('#visorPDFModal').modal('show');
+
+        pdfjsLib.getDocument(pdfUrl).promise.then(function(pdfDoc_) {
+            pdfDoc = pdfDoc_;
+            pageNum = 1;
+            document.getElementById('pdf-toolbar').style.display = '';
+            renderPage(pageNum);
+        }, function(error) {
+            document.getElementById('pdf-loader').style.display = 'none';
+            document.getElementById('pdf-error').style.display = '';
+            document.getElementById('pdf-error').innerText = "Error cargando PDF";
+        });
+    }
+
+    function renderPage(num) {
+        pageRendering = true;
+        document.getElementById('pdf-loader').style.display = '';
+        pdfDoc.getPage(num).then(function(page) {
+            let viewport = page.getViewport({scale: 1.5});
+            canvas.height = viewport.height;
+            canvas.width = viewport.width;
+            let renderContext = { canvasContext: ctx, viewport: viewport };
+            let renderTask = page.render(renderContext);
+            renderTask.promise.then(function() {
+                pageRendering = false;
+                document.getElementById('pdf-canvas').style.display = '';
+                document.getElementById('pdf-loader').style.display = 'none';
+                document.getElementById('pdf-page-info').innerText = 'Página ' + num + ' de ' + pdfDoc.numPages;
+                if (pageNumPending !== null) {
+                    renderPage(pageNumPending);
+                    pageNumPending = null;
+                }
+            });
+        });
+    }
+    document.getElementById('pdf-prev').onclick = function() {
+        if (pageNum <= 1) return;
+        pageNum--;
+        renderPage(pageNum);
+    };
+    document.getElementById('pdf-next').onclick = function() {
+        if (pageNum >= pdfDoc.numPages) return;
+        pageNum++;
+        renderPage(pageNum);
+    };
+    document.getElementById('pdf-download').onclick = function() {
+        if (allowDownload && currentPdfUrl) {
+            window.open(currentPdfUrl + "&descargar=1", "_blank");
+        }
+    };
+    document.getElementById('pdf-print').onclick = function() {
+        if (allowPrint && currentPdfUrl) {
+            fetch(currentPdfUrl)
+                .then(resp => resp.blob())
+                .then(blob => {
+                    let url = URL.createObjectURL(blob);
+                    let iframe = document.createElement('iframe');
+                    iframe.style.display = "none";
+                    iframe.src = url;
+                    document.body.appendChild(iframe);
+                    iframe.onload = function() {
+                        setTimeout(function() {
+                            iframe.contentWindow.print();
+                            URL.revokeObjectURL(url);
+                            document.body.removeChild(iframe);
+                        }, 500);
+                    }
+                });
+        }
+    };
+    function imprimirPDF(id_doc) {
+        verPDF(id_doc, false, true);
+    }
+    </script>
+</body>
+</html>
